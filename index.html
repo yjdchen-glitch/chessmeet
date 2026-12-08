@@ -21,14 +21,14 @@
     integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" 
     crossorigin="">
   </script>
-  <!-- Supabase JS Client -->
-  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <!-- PapaParse for reliable CSV parsing (handles commas/quotes inside descriptions) -->
+  <script src="https://cdn.jsdelivr.net/npm/papaparse@5.4.1/papaparse.min.js"></script>
 </head>
 <body class="bg-gray-100 font-sans text-gray-900 flex flex-col h-screen">
 
 <!-- Header -->
 <header class="bg-indigo-700 text-white p-4 shadow-md flex justify-between items-center z-10">
-<!-- Left Side -->
+  <!-- Left Side -->
   <div class="text-left text-indigo-100 font-medium truncate">
     Find free places to play chess in person
   </div>
@@ -58,7 +58,7 @@
       <button onclick="locateUser()" class="bg-gray-200 text-gray-800 px-3 py-1.5 rounded-lg text-sm font-medium flex-1 sm:flex-none">
         📍 Near Me
       </button>
-      <select id="envFilter" onchange="fetchSpots()" class="border rounded-lg px-2 py-1.5 text-sm flex-1 sm:flex-none">
+      <select id="envFilter" onchange="renderSpots()" class="border rounded-lg px-2 py-1.5 text-sm flex-1 sm:flex-none">
         <option value="all">All Locations</option>
         <option value="indoor">Indoor</option>
         <option value="outdoor">Outdoor</option>
@@ -70,13 +70,14 @@
   <main class="flex-1 relative z-0">
     <div id="map" class="absolute inset-0 w-full h-full"></div>
   </main>
+
 <!-- Bottom-Left Author Credit Label -->
   <footer class="shrink-0 bg-white border-t border-gray-500 py-2 px-4 text-center relative z-30">
     <p class="text-xs text-blue-500 pointer-events-auto">
         ♟️ Created by Katy Scholastic Chess Initiative |♙| 
         <a href="mailto:chfchen08@gmail.com?subject=ChessMeet Inquiry / Feedback" 
            class="text-green-600 hover:text-red-700 font-semibold no-underline hover:underline transition-colors cursor-pointer relative z-40">
-          Contact ChessMeet for Inqury or Comment 
+          Contact ChessMeet for Inquiry or Comment 
         </a>
       <button type="button" 
             onclick="alert('This website is to help players find free, walk-in places to play chess in person with no membership or registration.\n\nInformation listed on ChessMeet is crowd-sourced and venue conditions may vary on-site. ChessMeet is not responsible for errors or inaccuracies. Please verify details independently.\n\n© 2026 ChessMeet. All rights reserved.')" 
@@ -84,8 +85,8 @@
        |♙| Disclaimer ♟️
     </button>
     </p>
-    
   </footer>
+
 <!-- Submission Modal -->
 <div id="submitModal" class="fixed inset-0 bg-black/60 hidden z-[9999] flex justify-center items-center p-4">
   <div class="bg-white rounded-xl shadow-2xl max-w-md w-full p-6 max-h-[90vh] overflow-y-auto relative my-auto">
@@ -154,23 +155,18 @@
       </div>
       
       <button type="submit" class="w-full bg-indigo-600 text-white font-bold py-2.5 rounded-lg hover:bg-indigo-700 transition shadow-md mt-2">
-        Submit Spot for Review
+        Submit Spot via Email
       </button>
     </form>
   </div>
 </div>
 
   <script>
-    // 1. Initialize Supabase
-    const SUPABASE_URL = 'https://txkyvcrhsjcdvdozspob.supabase.co';
-    //const SUPABASE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InR4a3l2Y3Joc2pjZHZkb3pzcG9iIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODc4NjE4NjEsImV4cCI6MjEwMzQzNzg2MX0._PfuxJkCzNAFw4BtJe7RPAPX7jyWfXXqaFb28l-9vG0';
-    const SUPABASE_KEY = 'sb_publishable_ugYWdWbmItHrTHtSBiCBlw_cv5FMGgn'
-    // Assign to 'supabase' so all your fetch and insert functions can use `supabase.from(...)`
-    const supabaseClient = window.supabase ? window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY) : supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
-    // const supabaseClient = window['supabase'].createClient(SUPABASE_URL, SUPABASE_KEY);
-    
-    // 2. Initialize Map (Default centered on Houston/Katy area)
-    const map = L.map('map').setView([39.8283, -98.5795], 4); //29.7604, -95.3698;11
+    // 1. Store loaded CSV data in memory
+    let allSpots = [];
+
+    // 2. Initialize Map (Centered on contiguous US)
+    const map = L.map('map').setView([39.8283, -98.5795], 4);
     L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
       maxZoom: 19,
       attribution: '© OpenStreetMap contributors'
@@ -178,52 +174,63 @@
 
     let markersGroup = L.layerGroup().addTo(map);
 
-    // 3. Fetch and Render Approved Spots
-    // 3. Fetch and Render Approved Spots
-async function fetchSpots() {
-  const env = document.getElementById('envFilter').value;
-  
-  let query = supabaseClient.from('chess_spots').select('*').eq('status', 'approved');
-  if (env !== 'all') {
-    query = query.eq('environment', env);
-  }
-
-  const { data, error } = await query;
-  if (error) {
-    console.error('Error fetching spots:', error);
-    return;
-  }
-
-  markersGroup.clearLayers();
-
-  data.forEach(spot => {
-    // ⚠️ Check if both latitude and longitude are valid numbers before adding marker
-    const lat = parseFloat(spot.latitude);
-    const lng = parseFloat(spot.longitude);
-
-    if (isNaN(lat) || isNaN(lng)) {
-      console.warn(`Skipping spot ID ${spot.id} ("${spot.title}") due to missing coordinates.`);
-      return;
+    // 3. Load CSV once on page startup, then render markers
+    function loadCSVData() {
+      Papa.parse('./chess_spots.csv', {
+        download: true,
+        header: true,
+        skipEmptyLines: true,
+        complete: function(results) {
+          allSpots = results.data.filter(spot => 
+            spot.status && spot.status.trim().toLowerCase() === 'approved'
+          );
+          renderSpots();
+        },
+        error: function(err) {
+          console.error('Error loading chess_spots.csv:', err);
+        }
+      });
     }
 
-    const popupContent = `
-      <div class="p-1 max-w-xs">
-        <h3 class="font-bold text-base text-indigo-700">${spot.title}</h3>
-        <p class="text-xs text-gray-600 mb-2">${spot.address || ''}, ${spot.city}</p>
-        <div class="text-xs space-y-1">
-          <p><strong>Type:</strong> <span class="capitalize">${spot.environment}</span></p>
-          <p><strong>Tables (Approx.):</strong> ${spot.has_permanent_tables ? 'Chess Sets Available On-Site' : 'Bring Your Own Chess Set'} (${spot.total_tables} Tables/Boards)</p>
-          <p><strong>Popular Times:</strong> ${spot.peak_playing_times || 'Anytime'}</p>
-          ${spot.description ? `<p class="italic text-gray-500 mt-1 font-sans">"${spot.description}"</p>` : ''}
-        </div>
-        <br>
-        <a href="https://www.google.com/maps/dir/?api=1&destination=${lat},${lng}" target="_blank" class="class="inline-block mt-3 w-full text-center text-xs bg-gray-100 hover:bg-gray-200 text-gray-800 font-semibold px-3 py-1.5 rounded-lg border border-gray-300 shadow-sm transition-colors no-underline">Get Directions</a>
-      </div>
-    `;
+    function renderSpots() {
+      const env = document.getElementById('envFilter').value;
+      markersGroup.clearLayers();
 
-    L.marker([lat, lng]).addTo(markersGroup).bindPopup(popupContent);
-  });
-}
+      const filteredSpots = allSpots.filter(spot => {
+        if (env === 'all') return true;
+        return spot.environment && spot.environment.trim().toLowerCase() === env;
+      });
+
+      filteredSpots.forEach(spot => {
+        const lat = parseFloat(spot.latitude);
+        const lng = parseFloat(spot.longitude);
+
+        if (isNaN(lat) || isNaN(lng)) {
+          console.warn(`Skipping spot "${spot.title}" due to missing coordinates.`);
+          return;
+        }
+
+        // Handle CSV boolean strings ("true"/"false" or "TRUE"/"FALSE")
+        const hasSets = String(spot.has_permanent_tables).trim().toLowerCase() === 'true';
+
+        const popupContent = `
+          <div class="p-1 max-w-xs">
+            <h3 class="font-bold text-base text-indigo-700">${spot.title}</h3>
+            <p class="text-xs text-gray-600 mb-2">${spot.address ? spot.address + ', ' : ''}${spot.city}, ${spot.state || ''}</p>
+            <div class="text-xs space-y-1">
+              <p><strong>Type:</strong> <span class="capitalize">${spot.environment}</span></p>
+              <p><strong>Tables (Approx.):</strong> ${hasSets ? 'Chess Sets Available On-Site' : 'Bring Your Own Chess Set'} (${spot.total_tables || 0} Tables/Boards)</p>
+              <p><strong>Popular Times:</strong> ${spot.peak_playing_times || 'Anytime'}</p>
+              ${spot.description ? `<p class="italic text-gray-500 mt-1 font-sans">"${spot.description}"</p>` : ''}
+            </div>
+            <br>
+            <a href="https://www.google.com/maps/dir/?api=1&destination=${lat},${lng}" target="_blank" class="inline-block mt-3 w-full text-center text-xs bg-gray-100 hover:bg-gray-200 text-gray-800 font-semibold px-3 py-1.5 rounded-lg border border-gray-300 shadow-sm transition-colors no-underline">Get Directions</a>
+          </div>
+        `;
+
+        L.marker([lat, lng]).addTo(markersGroup).bindPopup(popupContent);
+      });
+    }
 
     // 4. Geolocation ("Near Me")
     function locateUser() {
@@ -254,40 +261,67 @@ async function fetchSpots() {
       }
     }
 
-    // 6. Handle Modal & Form Submission
+    // 6. Handle Modal & Form Submission via Email (Pre-formatted CSV row)
     function toggleModal(show) {
       document.getElementById('submitModal').classList.toggle('hidden', !show);
     }
 
-    async function handleFormSubmit(e) {
+    function handleFormSubmit(e) {
       e.preventDefault();
-      const newSpot = {
-        title: document.getElementById('title').value,
-        address: document.getElementById('address').value,
-        city: document.getElementById('city').value,
-        state: document.getElementById('state').value,
-        latitude: parseFloat(document.getElementById('lat').value),
-        longitude: parseFloat(document.getElementById('lng').value),
-        environment: document.getElementById('environment').value,
-        has_permanent_tables: document.getElementById('has_permanent_tables').checked,
-        total_tables: parseInt(document.getElementById('total_tables').value) || 0,
-        peak_playing_times: document.getElementById('peak_playing_times').value,
-        description: document.getElementById('description').value,
-        status: 'pending'
-      };
+      const title = document.getElementById('title').value.trim();
+      const address = document.getElementById('address').value.trim();
+      const city = document.getElementById('city').value.trim();
+      const state = document.getElementById('state').value.trim();
+      const lat = document.getElementById('lat').value.trim();
+      const lng = document.getElementById('lng').value.trim();
+      const environment = document.getElementById('environment').value;
+      const hasSets = document.getElementById('has_permanent_tables').checked;
+      const totalTables = parseInt(document.getElementById('total_tables').value) || 0;
+      const peakTimes = document.getElementById('peak_playing_times').value.trim();
+      const description = document.getElementById('description').value.trim();
 
-      const { error } = await supabaseClient.from('chess_spots').insert([newSpot]);
+      const newId = crypto.randomUUID ? crypto.randomUUID() : Date.now().toString();
+      const createdAt = new Date().toISOString();
 
-      if (error) {
-        alert("Error submitting spot. Please try again.");
-      } else {
-        alert("Thank you! Your spot submission was received and is pending approval.");
-        document.getElementById('spotForm').reset();
-        toggleModal(false);
-      }
-    }   
+      // Format as a ready-to-paste CSV line matching chess_spots.csv columns
+      const csvRow = Papa.unparse([{
+        id: newId,
+        title: title,
+        address: address,
+        city: city,
+        state: state,
+        latitude: lat,
+        longitude: lng,
+        environment: environment,
+        has_permanent_tables: hasSets,
+        total_tables: totalTables,
+        peak_playing_times: peakTimes,
+        description: description,
+        status: 'approved',
+        created_at: createdAt
+      }], { header: false });
+
+      const subject = encodeURIComponent(`ChessMeet New Spot Submission: ${title} (${city}, ${state})`);
+      const body = encodeURIComponent(
+        `New ChessMeet Spot Submission:\n\n` +
+        `Place Name: ${title}\n` +
+        `Address: ${address}\n` +
+        `City/State: ${city}, ${state}\n` +
+        `Coordinates: ${lat}, ${lng}\n` +
+        `Environment: ${environment}\n` +
+        `Tables: ${totalTables} (Chess sets provided: ${hasSets})\n` +
+        `Playing Times: ${peakTimes}\n` +
+        `Notes: ${description}\n\n` +
+        `--- Ready-to-paste CSV Row ---\n${csvRow}`
+      );
+
+      window.location.href = `mailto:chfchen08@gmail.com?subject=${subject}&body=${body}`;
+      document.getElementById('spotForm').reset();
+      toggleModal(false);
+    }
+
     // Initial Load
-    fetchSpots();
+    loadCSVData();
   </script>
 
 </body>
